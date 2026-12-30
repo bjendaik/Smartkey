@@ -118,8 +118,9 @@ jobs:
 
           ### Tính năng đã hoàn thành
           - Ứng dụng độc lập \`com.bjendaik.smartkey\` (Kotlin, Jetpack Compose Material 3, Dark/Light Mode, MVVM).
-          - Bluetooth BLE Engine (\`BleCommandQueue\`, scanner, GATT client, notification, reconnect backoff).
-          - Foreground Service \`connectedDevice\` + \`CompanionDeviceManager\` / \`CompanionDeviceService\`.
+          - Bluetooth BLE Engine với \`SmartkeyBleProfile\` đã xác minh (\`66400001\` Service, \`66400002\` RX Write, \`66400003\` TX Notify, CCCD \`0x2902\`), **không ghi cứng MAC**.
+          - Quét BLE lọc theo Service UUID hoặc ưu tiên tiền tố \`SA-BLE-\`, kiểm tra thuộc tính GATT và đăng ký lắng nghe TX thụ động (không ghi lệnh RX chưa xác minh).
+          - Foreground Service \`connectedDevice\` + \`CompanionDeviceManager\` / \`CompanionDeviceService\` (ghép nối theo thiết bị chọn hoặc Service UUID).
           - Auto Unlock Engine (moving average RSSI, hysteresis ≥ 8 dBm, dwell time, cooldown, snooze, chặn khi xe chạy).
           - Bảo mật: Android Keystore AES-GCM, \`LogRedactor\`, \`allowBackup=false\`.
           - Hệ thống kiểm tra cập nhật GitHub Releases + kiểm tra SHA-256 & chữ ký.
@@ -128,7 +129,7 @@ jobs:
           - \`SimulatedSmartkeyAdapter\` (kịch bản tiến gần, đi xa, vùng biên, mất sóng, xe đang chạy, lỗi xác thực).
 
           ### Chưa kiểm thử / Chưa tích hợp phần cứng thật
-          - Chưa tích hợp giao thức GATT UUID & SDK chính thức từ nhà sản xuất bộ chống trộm (\`AuthorizedHardwareAdapterStub\` fail-closed).
+          - Đã xác minh GATT UUID nhưng **chưa có** đặc tả xác thực hợp lệ, khung lệnh chính thức và/hoặc SDK từ nhà sản xuất (\`AuthorizedHardwareAdapterStub\` fail-closed, **KHÔNG** ghi lệnh thử nghiệm vào RX \`66400002\`).
           - Chưa kiểm thử thực địa trên xe Honda và Samsung S24 Ultra thật.
 
           ### Checksum SHA-256

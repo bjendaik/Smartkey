@@ -17,11 +17,14 @@ import androidx.compose.material.icons.automirrored.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bjendaik.smartkey.bluetooth.BleConnectionState
 import com.bjendaik.smartkey.bluetooth.BleScanDevice
+import com.bjendaik.smartkey.bluetooth.SmartkeyBleProfile
 import com.bjendaik.smartkey.device.RegisteredDevice
 import com.bjendaik.smartkey.service.RuntimeSnapshot
 import com.bjendaik.smartkey.ui.components.SectionCard
@@ -53,6 +57,8 @@ fun DevicesScreen(
     onOpenBatterySettings: () -> Unit,
     onStartScan: () -> Unit,
     onStopScan: () -> Unit,
+    onToggleServiceFilter: (Boolean) -> Unit,
+    onSubscribeTxNotify: () -> Unit,
     onRegisterDevice: (BleScanDevice) -> Unit,
     onRemoveDevice: () -> Unit,
     onReconnect: () -> Unit,
@@ -98,7 +104,7 @@ fun DevicesScreen(
             }
         }
 
-        // Registered device card
+        // Registered device & GATT Profile validation card
         SectionCard {
             Text("Thiết bị đã đăng ký", fontWeight = FontWeight.Bold, color = colors.onSurface, fontSize = 15.sp)
             Spacer(Modifier.height(8.dp))
@@ -111,18 +117,63 @@ fun DevicesScreen(
                     fontFamily = FontFamily.Monospace
                 )
                 Spacer(Modifier.height(6.dp))
-                StatusPill(
-                    label = if (registeredDevice.companionAssociated) "Đã gắn CompanionDeviceManager" else "Chưa gắn CDM",
-                    color = if (registeredDevice.companionAssociated) colors.primary else colors.onSurfaceVariant
-                )
-                if (runtime.gattServices.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Đã khám phá ${runtime.gattServices.size} GATT Service (chỉ chẩn đoán).",
-                        color = colors.secondary,
-                        fontSize = 12.sp
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusPill(
+                        label = if (registeredDevice.companionAssociated) "Đã gắn CDM" else "Chưa gắn CDM",
+                        color = if (registeredDevice.companionAssociated) colors.primary else colors.onSurfaceVariant
+                    )
+                    StatusPill(
+                        label = runtime.rawRssi?.let { "RSSI $it dBm" } ?: "RSSI --",
+                        color = if (runtime.rawRssi != null) colors.secondary else colors.onSurfaceVariant
                     )
                 }
+
+                // Verified GATT Profile check results
+                val validation = runtime.profileValidation
+                if (validation != null) {
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(color = colors.outline)
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(
+                            if (validation.isCompleteMatch) Icons.Rounded.Verified else Icons.Rounded.WarningAmber,
+                            null,
+                            tint = if (validation.isCompleteMatch) colors.primary else colors.tertiary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            if (validation.isCompleteMatch) "Đã khớp đầy đủ GATT profile Smartkey"
+                            else "GATT profile chưa khớp đầy đủ",
+                            color = if (validation.isCompleteMatch) colors.primary else colors.tertiary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    ProfileCheckLine("Service (${SmartkeyBleProfile.SERVICE_UUID_STRING.take(8)}…)", validation.hasService)
+                    ProfileCheckLine("RX Write (${SmartkeyBleProfile.RX_CHAR_UUID_STRING.take(8)}…)", validation.rxWritable)
+                    ProfileCheckLine("TX Notify (${SmartkeyBleProfile.TX_CHAR_UUID_STRING.take(8)}…)", validation.txNotifiable)
+                    ProfileCheckLine("CCCD Descriptor (0x2902)", validation.hasTxCccd)
+
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onSubscribeTxNotify,
+                        enabled = validation.txNotifiable && validation.hasTxCccd,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.NotificationsActive, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (runtime.txNotifySubscribed) "Đang lắng nghe TX (${runtime.txNotificationCount} gói • chỉ đọc)"
+                            else "Đăng ký TX Notify (chẩn đoán, không ghi RX)",
+                            fontSize = 11.sp
+                        )
+                    }
+                } else if (runtime.gattServices.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Đã khám phá ${runtime.gattServices.size} GATT Service.", color = colors.secondary, fontSize = 12.sp)
+                }
+
                 Spacer(Modifier.height(10.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onReconnect, modifier = Modifier.weight(1f)) {
@@ -143,18 +194,18 @@ fun DevicesScreen(
                     }
                 }
             } else {
-                Text("Chưa có thiết bị nào được đăng ký.", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                Text("Chưa có thiết bị nào được đăng ký. Quét BLE và tự chọn thiết bị của bạn.", color = colors.onSurfaceVariant, fontSize = 13.sp)
             }
         }
 
-        // BLE scanner card
+        // BLE scanner card with Service UUID filter toggle
         SectionCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Danh sách BLE lân cận", fontWeight = FontWeight.Bold, color = colors.onSurface, fontSize = 15.sp)
+                Text("Quét thiết bị BLE", fontWeight = FontWeight.Bold, color = colors.onSurface, fontSize = 15.sp)
                 if (runtime.connectionState == BleConnectionState.SCANNING) {
                     OutlinedButton(onClick = onStopScan) {
                         Icon(Icons.Rounded.Stop, null, modifier = Modifier.size(16.dp))
@@ -169,6 +220,26 @@ fun DevicesScreen(
                     }
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !runtime.filterBySmartkeyService,
+                    onClick = { onToggleServiceFilter(false) },
+                    label = { Text("Tất cả (ưu tiên SA-BLE-)", fontSize = 11.sp) }
+                )
+                FilterChip(
+                    selected = runtime.filterBySmartkeyService,
+                    onClick = { onToggleServiceFilter(true) },
+                    label = { Text("Lọc Service UUID", fontSize = 11.sp) }
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Service UUID: ${SmartkeyBleProfile.SERVICE_UUID_STRING}",
+                color = colors.onSurfaceVariant,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace
+            )
             Spacer(Modifier.height(10.dp))
             if (scanDevices.isEmpty()) {
                 Text("Nhấn Quét BLE để tìm thiết bị quảng bá.", color = colors.onSurfaceVariant, fontSize = 12.sp)
@@ -181,7 +252,14 @@ fun DevicesScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(device.name, color = colors.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(device.name, color = colors.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                if (device.matchesServiceUuid) {
+                                    StatusPill("Khớp UUID", colors.primary)
+                                } else if (device.matchesNamePrefix) {
+                                    StatusPill("SA-BLE", colors.secondary)
+                                }
+                            }
                             Text(
                                 "${device.address} • ${device.rssi} dBm",
                                 color = colors.onSurfaceVariant,
@@ -190,10 +268,10 @@ fun DevicesScreen(
                             )
                         }
                         if (device.isRegistered) {
-                            StatusPill("Đã thêm", colors.primary)
+                            StatusPill("Đã chọn", colors.primary)
                         } else {
                             TextButton(onClick = { onRegisterDevice(device) }) {
-                                Text("Thêm")
+                                Text("Chọn")
                             }
                         }
                     }
@@ -201,4 +279,15 @@ fun DevicesScreen(
             }
         }
     }
+}
+
+@Composable
+private fun ProfileCheckLine(label: String, ok: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    Text(
+        text = "${if (ok) "✓" else "✗"} $label",
+        color = if (ok) colors.primary else colors.error,
+        fontSize = 11.sp,
+        fontFamily = FontFamily.Monospace
+    )
 }

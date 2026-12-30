@@ -3,8 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val appVersionName: String = (project.findProperty("APP_VERSION_NAME") as String?) ?: "0.1.0-alpha.1"
-val appVersionCode: Int = ((project.findProperty("APP_VERSION_CODE") as String?)?.toIntOrNull()) ?: 1
+val appVersionName: String = (project.findProperty("APP_VERSION_NAME") as String?) ?: "0.1.0-alpha.2"
+val appVersionCode: Int = ((project.findProperty("APP_VERSION_CODE") as String?)?.toIntOrNull()) ?: 2
 
 android {
     namespace = "com.bjendaik.smartkey"

@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.ParcelUuid
+import com.bjendaik.smartkey.bluetooth.SmartkeyBleProfile
 
 object CompanionDeviceBridge {
 
@@ -29,7 +31,8 @@ object CompanionDeviceBridge {
     @SuppressLint("MissingPermission")
     fun requestAssociation(
         context: Context,
-        deviceAddress: String,
+        deviceAddress: String?,
+        matchSmartkeyServiceUuid: Boolean = false,
         onIntentSender: (IntentSender) -> Unit,
         onError: (String) -> Unit
     ) {
@@ -42,12 +45,18 @@ object CompanionDeviceBridge {
                 onError("Không truy cập được CompanionDeviceManager")
                 return
             }
+        val scanFilterBuilder = ScanFilter.Builder()
+        if (!deviceAddress.isNullOrBlank()) {
+            scanFilterBuilder.setDeviceAddress(deviceAddress)
+        } else if (matchSmartkeyServiceUuid) {
+            scanFilterBuilder.setServiceUuid(ParcelUuid(SmartkeyBleProfile.SERVICE_UUID))
+        }
         val filter = BluetoothLeDeviceFilter.Builder()
-            .setScanFilter(ScanFilter.Builder().setDeviceAddress(deviceAddress).build())
+            .setScanFilter(scanFilterBuilder.build())
             .build()
         val request = AssociationRequest.Builder()
             .addDeviceFilter(filter)
-            .setSingleDevice(true)
+            .setSingleDevice(!deviceAddress.isNullOrBlank())
             .build()
 
         val callback = object : CompanionDeviceManager.Callback() {

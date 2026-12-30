@@ -96,10 +96,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startCompanionAssociation() {
-        val address = coordinator.deviceManager.registeredDevice.value?.address ?: return
+        val address = coordinator.deviceManager.registeredDevice.value?.address
         CompanionDeviceBridge.requestAssociation(
             context = this,
             deviceAddress = address,
+            matchSmartkeyServiceUuid = address.isNullOrBlank(),
             onIntentSender = { sender ->
                 companionLauncher.launch(IntentSenderRequest.Builder(sender).build())
             },

@@ -9,6 +9,7 @@ import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.os.ParcelUuid
 
 class BleScannerEngine(
     private val context: Context,
@@ -35,11 +36,18 @@ class BleScannerEngine(
                 }
             }.getOrNull()?.takeIf { it.isNotBlank() } ?: "BLE (${address.takeLast(5)})"
 
+            val advertisedUuids = result.scanRecord?.serviceUuids
+                ?.map { it.uuid.toString() }
+                .orEmpty()
+
             onDeviceDiscovered(
                 BleScanDevice(
                     address = address,
                     name = name,
                     rssi = result.rssi,
+                    advertisedServiceUuids = advertisedUuids,
+                    matchesServiceUuid = SmartkeyBleProfile.matchesServiceUuid(advertisedUuids),
+                    matchesNamePrefix = SmartkeyBleProfile.matchesNamePrefix(name),
                     lastSeenMs = System.currentTimeMillis()
                 )
             )
@@ -55,7 +63,11 @@ class BleScannerEngine(
     fun isScanning(): Boolean = scanning
 
     @SuppressLint("MissingPermission")
-    fun startScan(filterAddress: String? = null, lowPower: Boolean = false): Boolean {
+    fun startScan(
+        filterAddress: String? = null,
+        filterBySmartkeyService: Boolean = false,
+        lowPower: Boolean = false
+    ): Boolean {
         if (!BlePermissionManager.hasScanPermission(context)) {
             onError("Thiếu quyền BLUETOOTH_SCAN")
             return false
@@ -67,9 +79,17 @@ class BleScannerEngine(
         }
         stopScan()
 
-        val filters = if (!filterAddress.isNullOrBlank()) {
-            listOf(ScanFilter.Builder().setDeviceAddress(filterAddress).build())
-        } else emptyList()
+        val filters = buildList {
+            if (!filterAddress.isNullOrBlank()) {
+                add(ScanFilter.Builder().setDeviceAddress(filterAddress).build())
+            } else if (filterBySmartkeyService) {
+                add(
+                    ScanFilter.Builder()
+                        .setServiceUuid(ParcelUuid(SmartkeyBleProfile.SERVICE_UUID))
+                        .build()
+                )
+            }
+        }
 
         val settings = ScanSettings.Builder()
             .setScanMode(

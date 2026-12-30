@@ -248,7 +248,15 @@ fun SettingsScreen(
             }
         }
 
-        // Missing manufacturer integration checklist
+        // Verified BLE profile & missing manufacturer integration checklist
+        SectionCard(borderColor = colors.primary.copy(alpha = 0.45f)) {
+            Text("GATT Profile BLE đã xác minh (chỉ đọc / theo dõi)", fontWeight = FontWeight.Bold, color = colors.primary)
+            Spacer(Modifier.height(6.dp))
+            HardwareIntegrationRequirements.verifiedItems.forEach { item ->
+                Text("✓ $item", color = colors.onSurfaceVariant, fontSize = 11.sp, modifier = Modifier.padding(vertical = 1.dp))
+            }
+        }
+
         SectionCard(borderColor = colors.tertiary.copy(alpha = 0.65f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.WarningAmber, null, tint = colors.tertiary)

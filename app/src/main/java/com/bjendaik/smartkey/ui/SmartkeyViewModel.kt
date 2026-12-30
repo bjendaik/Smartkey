@@ -50,6 +50,8 @@ class SmartkeyViewModel(
     }
     fun startBleScan() = coordinator.startBleScan()
     fun stopBleScan() = coordinator.stopBleScan()
+    fun setFilterBySmartkeyService(filter: Boolean) = coordinator.setFilterBySmartkeyService(filter)
+    fun subscribeTxNotifications() = coordinator.subscribeTxNotifications()
     fun registerDevice(device: BleScanDevice) = coordinator.registerDevice(device)
     fun removeRegisteredDevice() = coordinator.removeRegisteredDevice()
     fun reconnectRegisteredDevice() = coordinator.reconnectRegisteredDevice()

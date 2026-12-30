@@ -14,16 +14,18 @@ import android.os.Build
 import java.util.UUID
 
 /**
- * Manages Bluetooth GATT lifecycle, service/characteristic discovery, RSSI polling,
- * notifications subscription, and safe disconnection.
- * Never writes undocumented/proprietary anti-theft characteristics.
+ * Manages Bluetooth GATT lifecycle, Smartkey profile validation, RSSI polling,
+ * and read-only TX CCCD (0x2902) notification diagnostics.
+ *
+ * SAFETY: Never writes unverified or unauthorized commands to RX (66400002).
  */
 class BleGattClient(
     private val context: Context,
     private val onStateChanged: (BleConnectionState, String?) -> Unit,
     private val onRssiRead: (Int) -> Unit,
-    private val onServicesDiscovered: (List<BleServiceSummary>) -> Unit,
+    private val onServicesDiscovered: (List<BleServiceSummary>, ProfileValidationResult) -> Unit,
     private val onNotificationReceived: (UUID, Int) -> Unit,
+    private val onTxSubscriptionChanged: (Boolean) -> Unit,
     private val onError: (String) -> Unit
 ) {
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -37,6 +39,7 @@ class BleGattClient(
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             val address = gatt.device?.address
             if (status != BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_DISCONNECTED) {
+                onTxSubscriptionChanged(false)
                 onStateChanged(BleConnectionState.DISCONNECTED, address)
                 onError("Mất kết nối GATT (status=$status)")
                 close()
@@ -53,6 +56,7 @@ class BleGattClient(
                     onStateChanged(BleConnectionState.CONNECTING, address)
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
+                    onTxSubscriptionChanged(false)
                     onStateChanged(BleConnectionState.DISCONNECTED, address)
                 }
             }
@@ -61,6 +65,19 @@ class BleGattClient(
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             val address = gatt.device?.address
             if (status == BluetoothGatt.GATT_SUCCESS) {
+                val snapshots = gatt.services.map { service ->
+                    GattServiceSnapshot(
+                        uuid = service.uuid.toString(),
+                        characteristics = service.characteristics.map { ch ->
+                            GattCharacteristicSnapshot(
+                                uuid = ch.uuid.toString(),
+                                properties = ch.properties,
+                                descriptorUuids = ch.descriptors.map { it.uuid.toString() }
+                            )
+                        }
+                    )
+                }
+                val validation = SmartkeyBleProfile.validate(snapshots)
                 val summaries = gatt.services.map { service ->
                     val hasNotify = service.characteristics.any { ch ->
                         (ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0 ||
@@ -69,10 +86,11 @@ class BleGattClient(
                     BleServiceSummary(
                         uuid = service.uuid.toString(),
                         characteristicCount = service.characteristics.size,
-                        hasNotifyCharacteristic = hasNotify
+                        hasNotifyCharacteristic = hasNotify,
+                        isSmartkeyService = service.uuid.toString().equals(SmartkeyBleProfile.SERVICE_UUID_STRING, ignoreCase = true)
                     )
                 }
-                onServicesDiscovered(summaries)
+                onServicesDiscovered(summaries, validation)
                 onStateChanged(BleConnectionState.CONNECTED, address)
             } else {
                 onError("Khám phá GATT service thất bại (status=$status)")
@@ -86,23 +104,35 @@ class BleGattClient(
             }
         }
 
+        override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            if (descriptor.uuid.toString().equals(SmartkeyBleProfile.CCCD_UUID_STRING, ignoreCase = true) &&
+                descriptor.characteristic?.uuid?.toString()?.equals(SmartkeyBleProfile.TX_CHAR_UUID_STRING, ignoreCase = true) == true
+            ) {
+                val ok = status == BluetoothGatt.GATT_SUCCESS
+                onTxSubscriptionChanged(ok)
+                if (!ok) {
+                    onError("Đăng ký TX Notify CCCD 0x2902 thất bại (status=$status)")
+                }
+            }
+        }
+
         override fun onCharacteristicChanged(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
-            // Only emits metadata (UUID + byte length), never logs raw potentially sensitive payloads
+            // Diagnostic metadata only — never log raw potentially sensitive auth payloads
             onNotificationReceived(characteristic.uuid, value.size)
         }
 
         @Deprecated("Deprecated in API 33")
+        @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic
         ) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                val len = characteristic.value?.size ?: 0
-                onNotificationReceived(characteristic.uuid, len)
+                onNotificationReceived(characteristic.uuid, characteristic.value?.size ?: 0)
             }
         }
     }
@@ -139,14 +169,19 @@ class BleGattClient(
         return runCatching { current.readRemoteRssi() }.getOrDefault(false)
     }
 
+    /**
+     * Subscribes passively to TX characteristic (66400003) via standard CCCD descriptor (0x2902).
+     * Does NOT send any command to RX characteristic (66400002).
+     */
     @SuppressLint("MissingPermission")
-    fun enableNotification(serviceUuid: UUID, characteristicUuid: UUID): Boolean {
+    fun subscribeSmartkeyTxNotifications(): Boolean {
         val current = gatt ?: return false
         if (!BlePermissionManager.hasConnectPermission(context)) return false
-        val ch = current.getService(serviceUuid)?.getCharacteristic(characteristicUuid) ?: return false
-        val enabled = current.setCharacteristicNotification(ch, true)
-        val cccd = ch.getDescriptor(CCCD_UUID) ?: return enabled
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val service = current.getService(SmartkeyBleProfile.SERVICE_UUID) ?: return false
+        val tx = service.getCharacteristic(SmartkeyBleProfile.TX_CHAR_UUID) ?: return false
+        val localOk = current.setCharacteristicNotification(tx, true)
+        val cccd = tx.getDescriptor(SmartkeyBleProfile.CCCD_UUID) ?: return false
+        val writeOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             current.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
         } else {
             @Suppress("DEPRECATION")
@@ -154,6 +189,7 @@ class BleGattClient(
             @Suppress("DEPRECATION")
             current.writeDescriptor(cccd)
         }
+        return localOk && writeOk
     }
 
     @SuppressLint("MissingPermission")
@@ -168,8 +204,4 @@ class BleGattClient(
     }
 
     fun currentAddress(): String? = activeAddress
-
-    private companion object {
-        val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
-    }
 }

@@ -120,6 +120,8 @@ fun MySmartkeyRoot(
                     onOpenBatterySettings = onOpenBatterySettings,
                     onStartScan = viewModel::startBleScan,
                     onStopScan = viewModel::stopBleScan,
+                    onToggleServiceFilter = viewModel::setFilterBySmartkeyService,
+                    onSubscribeTxNotify = viewModel::subscribeTxNotifications,
                     onRegisterDevice = viewModel::registerDevice,
                     onRemoveDevice = viewModel::removeRegisteredDevice,
                     onReconnect = viewModel::reconnectRegisteredDevice,

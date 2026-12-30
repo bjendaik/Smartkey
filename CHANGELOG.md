@@ -1,5 +1,22 @@
 # Lịch sử phiên bản (CHANGELOG)
 
+## [0.1.0-alpha.2] — 2026-12-30 (Pre-release)
+
+### Đã bổ sung & cải tiến
+- Thêm `SmartkeyBleProfile` với bộ GATT UUID đã xác minh (không ghi cứng MAC hoặc serial thiết bị cụ thể trong mã nguồn public):
+  - Service UUID: `66400001-B5A3-F393-E0A9-E50E24DCCA9E`
+  - RX Characteristic (Write): `66400002-B5A3-F393-E0A9-E50E24DCCA9E`
+  - TX Characteristic (Notify): `66400003-B5A3-F393-E0A9-E50E24DCCA9E`
+  - CCCD Descriptor: `0x2902` (`00002902-0000-1000-8000-00805F9B34FB`)
+- `BleScannerEngine`: đọc `serviceUuids` quảng bá, hỗ trợ lọc tùy chọn theo Service UUID, gắn nhãn & ưu tiên thiết bị khớp UUID hoặc tiền tố `SA-BLE-` để người dùng tự chọn thiết bị.
+- `BleGattClient`: kiểm tra đầy đủ sự tồn tại và thuộc tính của Service / RX Write / TX Notify / CCCD `0x2902`; hỗ trợ đăng ký TX Notify thụ động để chẩn đoán (chỉ đếm gói/byte, không ghi log nội dung raw, **không gửi lệnh RX chưa xác minh**).
+- `CompanionDeviceBridge`: hỗ trợ ghép nối CDM theo thiết bị người dùng chọn hoặc theo Service UUID.
+- Cập nhật màn hình **Thiết bị** (checklist xác minh profile GATT, nút đăng ký TX Notify chẩn đoán, bộ lọc quét) và **Cài đặt** (hiển thị tách biệt phần UUID đã xác minh và phần giao thức xác thực còn thiếu).
+- Bổ sung unit test `SmartkeyBleProfileTest`.
+
+### Giữ nguyên an toàn & chưa tích hợp
+- `AuthorizedHardwareAdapterStub` vẫn ở chế độ **fail-closed** — chưa gửi lệnh mở khóa/khóa vào RX `66400002` khi chưa có đặc tả xác thực & SDK chính thức từ nhà sản xuất.
+
 ## [0.1.0-alpha.1] — 2026-12-30 (Pre-release)
 
 ### Đã hoàn thành

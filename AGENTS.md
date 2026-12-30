@@ -6,7 +6,7 @@
 - **Tên ứng dụng:** My Smartkey
 - **Repository:** `https://github.com/bjendaik/Smartkey` (Public)
 - **Package name:** `com.bjendaik.smartkey`
-- **Phiên bản hiện tại:** `0.1.0-alpha.1` (`versionCode = 1`)
+- **Phiên bản hiện tại:** `0.1.0-alpha.2` (`versionCode = 2`)
 - **Mục tiêu:** Ứng dụng Android độc lập cho **Samsung Galaxy S24 Ultra** (cài song song được với `Smartkey F pro` `os.dev.smkfpro`), hỗ trợ theo dõi Bluetooth BLE khi màn hình tắt và Auto Unlock an toàn thông qua giao thức/SDK hợp lệ của nhà sản xuất.
 - **Tệp gốc cần bảo toàn:** Không xóa, sửa đổi hoặc ký lại `Smartkey F pro [1.22].zip`.
 
@@ -15,7 +15,7 @@ Thư mục gốc mã nguồn: `app/src/main/java/com/bjendaik/smartkey/`
 
 | Package | Trách nhiệm |
 | --- | --- |
-| `bluetooth/` | Quét BLE, GATT client, hàng đợi tác vụ BLE tuần tự (`BleCommandQueue`), quyền Android 8–16 |
+| `bluetooth/` | `SmartkeyBleProfile` (GATT UUID đã xác minh, **không ghi cứng MAC**), quét BLE, GATT client (kiểm tra RX/TX/CCCD `0x2902`, TX Notify thụ động), `BleCommandQueue`, quyền Android 8–16 |
 | `device/` | Mô hình thiết bị đăng ký, khả năng thiết bị, `DeviceManager` |
 | `security/` | Lưu trữ bí mật mã hóa bằng Android Keystore (`KeystoreCredentialStore`), lọc log (`LogRedactor`), mô hình phiên xác thực |
 | `integration/` | Interface `SmartkeyHardwareAdapter` tách biệt hoàn toàn khỏi UI/Engine; `AuthorizedHardwareAdapterStub` fail-closed |
@@ -59,8 +59,15 @@ Thư mục gốc mã nguồn: `app/src/main/java/com/bjendaik/smartkey/`
 - **Quản lý `versionCode`:** SemVer cho `APP_VERSION_NAME`; tăng `APP_VERSION_CODE` đơn điệu mỗi lần phát hành.
 
 ## 6. Trạng thái hiện tại & vấn đề đã biết
-- **Đã hoàn thành (`v0.1.0-alpha.1`):** Kiến trúc 10 module, UI Material 3 (Dark/Light Mode, 4 tab tiếng Việt), BLE Engine (`BleCommandQueue`, scanner, GATT), Foreground Service `connectedDevice`, `CompanionDeviceService`, `AutoUnlockEngine`, `KeystoreCredentialStore`, `LogRedactor`, chế độ Mô phỏng đầy đủ, hệ thống kiểm tra cập nhật GitHub Releases + kiểm tra SHA-256 & chữ ký, unit tests, CI/CD GitHub Actions.
-- **Chưa tích hợp phần cứng thật:** Thiếu tài liệu giao thức GATT UUID, đặc tả xác thực chính thức và/hoặc SDK từ nhà sản xuất `Smartkey F pro`. `AuthorizedHardwareAdapterStub` đang ở chế độ fail-closed.
-- **Vấn đề đã biết:** `v0.1.0-alpha.1` ký bằng debug key do chưa cấu hình Release Signing Secrets; cần thêm khóa ký ổn định trước khi phát hành bản chính thức.
+- **Đã hoàn thành (`v0.1.0-alpha.2`):**
+  - Toàn bộ kiến trúc 10 module từ `v0.1.0-alpha.1`.
+  - Xác minh và tích hợp `SmartkeyBleProfile` (không ghi cứng địa chỉ MAC hay serial thiết bị cụ thể):
+    - Service UUID: `66400001-B5A3-F393-E0A9-E50E24DCCA9E`
+    - RX Characteristic (Write): `66400002-B5A3-F393-E0A9-E50E24DCCA9E` (chỉ kiểm tra thuộc tính, **KHÔNG** ghi lệnh thử nghiệm chưa xác minh)
+    - TX Characteristic (Notify): `66400003-B5A3-F393-E0A9-E50E24DCCA9E` + CCCD `0x2902` (chỉ đăng ký lắng nghe thụ động, không ghi log nội dung raw)
+  - Quét BLE hỗ trợ lọc theo Service UUID hoặc quét tất cả ưu tiên tiền tố `SA-BLE-`; `CompanionDeviceManager` hỗ trợ ghép nối theo thiết bị người dùng chọn hoặc Service UUID.
+  - Màn hình Thiết bị hiển thị checklist xác minh từng UUID/thuộc tính, RSSI trực tiếp và trạng thái đăng ký TX Notify.
+- **Chưa tích hợp phần cứng thật:** Đã có GATT UUID nhưng **chưa có** đặc tả xác thực hợp lệ, cấu trúc khung lệnh chính thức và/hoặc SDK từ nhà sản xuất `Smartkey F pro`. `AuthorizedHardwareAdapterStub` vẫn ở chế độ **fail-closed**.
+- **Vấn đề đã biết:** `v0.1.0-alpha.x` ký bằng debug key do chưa cấu hình Release Signing Secrets; cần thêm khóa ký ổn định trước khi phát hành bản chính thức.
 
 > **Cập nhật tài liệu:** Khi thay đổi kiến trúc, quy trình CI/CD hoặc trạng thái tích hợp phần cứng, PHẢI cập nhật `AGENTS.md`.

@@ -17,6 +17,8 @@ import com.bjendaik.smartkey.bluetooth.BlePermissionManager
 import com.bjendaik.smartkey.bluetooth.BleScanDevice
 import com.bjendaik.smartkey.bluetooth.BleScannerEngine
 import com.bjendaik.smartkey.bluetooth.BleServiceSummary
+import com.bjendaik.smartkey.bluetooth.ProfileValidationResult
+import com.bjendaik.smartkey.bluetooth.SmartkeyBleProfile
 import com.bjendaik.smartkey.data.ActivityLogStore
 import com.bjendaik.smartkey.data.AppLanguage
 import com.bjendaik.smartkey.data.AppSettings
@@ -71,6 +73,11 @@ data class RuntimeSnapshot(
     val adapterSummary: String = "",
     val statusSnapshot: HardwareStatusSnapshot? = null,
     val gattServices: List<BleServiceSummary> = emptyList(),
+    val profileValidation: ProfileValidationResult? = null,
+    val txNotifySubscribed: Boolean = false,
+    val txNotificationCount: Int = 0,
+    val lastTxByteCount: Int? = null,
+    val filterBySmartkeyService: Boolean = false,
     val statusMessage: String = "Sẵn sàng"
 )
 
@@ -136,21 +143,42 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
             lastRealRssi = rssi
             _runtime.update { it.copy(rawRssi = rssi) }
         },
-        onServicesDiscovered = { services ->
-            _runtime.update { it.copy(gattServices = services) }
+        onServicesDiscovered = { services, validation ->
+            _runtime.update {
+                it.copy(
+                    gattServices = services,
+                    profileValidation = validation,
+                    statusMessage = validation.summary
+                )
+            }
             logStore.record(
-                LogLevel.INFO,
+                if (validation.isCompleteMatch) LogLevel.SUCCESS else LogLevel.WARNING,
                 LogCategory.BLUETOOTH,
-                "Đã khám phá GATT Services",
-                "Tìm thấy ${services.size} service (chỉ đọc chẩn đoán, chưa ghi lệnh hãng)."
+                if (validation.isCompleteMatch) "Khớp GATT profile Smartkey" else "GATT profile chưa đầy đủ",
+                validation.summary
             )
         },
         onNotificationReceived = { uuid, byteCount ->
+            _runtime.update {
+                it.copy(
+                    txNotificationCount = it.txNotificationCount + 1,
+                    lastTxByteCount = byteCount
+                )
+            }
             logStore.record(
                 LogLevel.INFO,
                 LogCategory.BLUETOOTH,
-                "Nhận BLE notification",
-                "Characteristic ${uuid.toString().take(8)}… ($byteCount bytes)"
+                "Nhận TX notification (chẩn đoán)",
+                "Characteristic ${uuid.toString().take(8)}… ($byteCount bytes, không ghi log nội dung)"
+            )
+        },
+        onTxSubscriptionChanged = { subscribed ->
+            _runtime.update { it.copy(txNotifySubscribed = subscribed) }
+            logStore.record(
+                if (subscribed) LogLevel.SUCCESS else LogLevel.INFO,
+                LogCategory.BLUETOOTH,
+                if (subscribed) "Đã đăng ký TX Notify (CCCD 0x2902)" else "TX Notify đã tắt",
+                if (subscribed) "Chế độ lắng nghe thụ động — không gửi lệnh RX." else "Đã ngắt đăng ký notification."
             )
         },
         onError = { msg ->
@@ -219,6 +247,10 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
                 smoothedRssi = null,
                 dwellProgress = 0f,
                 gattServices = emptyList(),
+                profileValidation = null,
+                txNotifySubscribed = false,
+                txNotificationCount = 0,
+                lastTxByteCount = null,
                 statusMessage = if (enabled) "Đã bật chế độ Mô phỏng" else "Chế độ BLE thật — chờ SDK/giao thức chính thức"
             )
         }
@@ -336,25 +368,61 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
         _runtime.update { it.copy(serviceRunning = running) }
     }
 
+    fun setFilterBySmartkeyService(filter: Boolean) {
+        _runtime.update { it.copy(filterBySmartkeyService = filter) }
+    }
+
+    fun subscribeTxNotifications() {
+        if (settingsRepo.current().simulationMode) {
+            _runtime.update { it.copy(txNotifySubscribed = true) }
+            logStore.record(LogLevel.INFO, LogCategory.SIMULATION, "Đăng ký TX Notify (mô phỏng)", "CCCD 0x2902 ở chế độ mô phỏng.")
+            return
+        }
+        val ok = gattClient.subscribeSmartkeyTxNotifications()
+        if (!ok) {
+            logStore.record(
+                LogLevel.WARNING,
+                LogCategory.BLUETOOTH,
+                "Không đăng ký được TX Notify",
+                "Đảm bảo đã kết nối GATT và tìm thấy TX UUID (${SmartkeyBleProfile.TX_CHAR_UUID_STRING}) kèm CCCD 0x2902."
+            )
+        }
+    }
+
     fun startBleScan() {
         refreshHardwareFlags()
+        val filterByUuid = _runtime.value.filterBySmartkeyService
         if (settingsRepo.current().simulationMode) {
             _scanDevices.value = listOf(
                 BleScanDevice(
                     address = SimulatedSmartkeyAdapter.SIM_DEVICE_ADDRESS,
                     name = SimulatedSmartkeyAdapter.SIM_DEVICE_NAME,
                     rssi = _simulatedRssi.value ?: -90,
-                    isRegistered = deviceManager.registeredDevice.value?.address == SimulatedSmartkeyAdapter.SIM_DEVICE_ADDRESS
+                    isRegistered = deviceManager.registeredDevice.value?.address == SimulatedSmartkeyAdapter.SIM_DEVICE_ADDRESS,
+                    advertisedServiceUuids = listOf(SmartkeyBleProfile.SERVICE_UUID_STRING),
+                    matchesServiceUuid = true,
+                    matchesNamePrefix = false
                 ),
                 BleScanDevice("02:00:00:5A:4D:99", "Beacon thử nghiệm (Mô phỏng)", -79, isRegistered = false)
-            )
-            logStore.record(LogLevel.INFO, LogCategory.SIMULATION, "Quét BLE mô phỏng", "Tìm thấy 2 thiết bị mẫu.")
+            ).filter { !filterByUuid || it.matchesServiceUuid }
+            logStore.record(LogLevel.INFO, LogCategory.SIMULATION, "Quét BLE mô phỏng", "Đã hiển thị thiết bị mẫu.")
             return
         }
         _scanDevices.value = emptyList()
-        if (scanner.startScan(lowPower = false)) {
-            _runtime.update { it.copy(connectionState = BleConnectionState.SCANNING, statusMessage = "Đang quét thiết bị BLE...") }
-            logStore.record(LogLevel.INFO, LogCategory.BLUETOOTH, "Bắt đầu quét BLE", "Chế độ quét cân bằng năng lượng.")
+        if (scanner.startScan(filterBySmartkeyService = filterByUuid, lowPower = false)) {
+            _runtime.update {
+                it.copy(
+                    connectionState = BleConnectionState.SCANNING,
+                    statusMessage = if (filterByUuid) "Đang quét lọc theo Smartkey Service UUID..." else "Đang quét toàn bộ thiết bị BLE..."
+                )
+            }
+            logStore.record(
+                LogLevel.INFO,
+                LogCategory.BLUETOOTH,
+                "Bắt đầu quét BLE",
+                if (filterByUuid) "Lọc theo Service UUID ${SmartkeyBleProfile.SERVICE_UUID_STRING}."
+                else "Quét tất cả và ưu tiên hiển thị thiết bị khớp UUID / tiền tố SA-BLE-."
+            )
             scope.launch {
                 delay(12_000L)
                 if (scanner.isScanning()) stopBleScan()
@@ -401,6 +469,11 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
                 connectionState = BleConnectionState.DISCONNECTED,
                 authState = if (settingsRepo.current().simulationMode) AuthSessionState.UNAUTHENTICATED else AuthSessionState.NOT_CONFIGURED,
                 protectionState = VehicleProtectionState.UNKNOWN,
+                gattServices = emptyList(),
+                profileValidation = null,
+                txNotifySubscribed = false,
+                txNotificationCount = 0,
+                lastTxByteCount = null,
                 statusMessage = "Đã xóa thiết bị đã đăng ký"
             )
         }
@@ -699,7 +772,12 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
         val item = device.copy(isRegistered = device.address.equals(regAddr, ignoreCase = true))
         _scanDevices.update { current ->
             (current.filterNot { it.address == item.address } + item)
-                .sortedByDescending { if (it.isRegistered) Int.MAX_VALUE else it.rssi }
+                .sortedWith(
+                    compareByDescending<BleScanDevice> { it.isRegistered }
+                        .thenByDescending { it.matchesServiceUuid }
+                        .thenByDescending { it.matchesNamePrefix }
+                        .thenByDescending { it.rssi }
+                )
         }
         if (item.isRegistered) lastRealRssi = item.rssi
     }
