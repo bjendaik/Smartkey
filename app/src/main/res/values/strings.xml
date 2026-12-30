@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">My Smartkey</string>
+    <string name="notification_channel_name">Giám sát Smartkey BLE</string>
+    <string name="notification_channel_desc">Hiển thị trạng thái kết nối Bluetooth BLE và Auto Unlock khi chạy nền</string>
+</resources>
