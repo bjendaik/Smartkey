@@ -14,8 +14,13 @@ import android.os.Build
 import java.util.UUID
 
 /**
- * Manages Bluetooth GATT lifecycle, Smartkey profile validation, RSSI polling,
+ * Manages Bluetooth GATT lifecycle, Smartkey profile validation, guarded RSSI polling,
  * and read-only TX CCCD (0x2902) notification diagnostics.
+ *
+ * Fixes Alpha 2 RSSI/reconnect issues:
+ * - In-flight guard prevents overlapping `readRemoteRssi()` requests from dropping.
+ * - Reports `onReadRemoteRssi` failures explicitly.
+ * - Exposes `isAutoConnectPending()` so background LE autoConnect handles are not torn down.
  *
  * SAFETY: Never writes unverified or unauthorized commands to RX (66400002).
  */
@@ -24,7 +29,7 @@ class BleGattClient(
     private val onStateChanged: (BleConnectionState, String?) -> Unit,
     private val onRssiRead: (Int) -> Unit,
     private val onServicesDiscovered: (List<BleServiceSummary>, ProfileValidationResult) -> Unit,
-    private val onNotificationReceived: (UUID, Int) -> Unit,
+    private val onNotificationReceived: (UUID, ByteArray) -> Unit,
     private val onTxSubscriptionChanged: (Boolean) -> Unit,
     private val onError: (String) -> Unit
 ) {
@@ -34,11 +39,22 @@ class BleGattClient(
     private var gatt: BluetoothGatt? = null
     private var activeAddress: String? = null
 
+    @Volatile
+    private var autoConnectPending: Boolean = false
+
+    @Volatile
+    private var rssiReadInFlight: Boolean = false
+
+    @Volatile
+    private var lastRssiRequestAtMs: Long = 0L
+
     private val callback = object : BluetoothGattCallback() {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             val address = gatt.device?.address
+            rssiReadInFlight = false
             if (status != BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_DISCONNECTED) {
+                autoConnectPending = false
                 onTxSubscriptionChanged(false)
                 onStateChanged(BleConnectionState.DISCONNECTED, address)
                 onError("Mất kết nối GATT (status=$status)")
@@ -47,6 +63,7 @@ class BleGattClient(
             }
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
+                    autoConnectPending = false
                     onStateChanged(BleConnectionState.DISCOVERING_SERVICES, address)
                     if (BlePermissionManager.hasConnectPermission(context)) {
                         runCatching { gatt.discoverServices() }
@@ -56,6 +73,7 @@ class BleGattClient(
                     onStateChanged(BleConnectionState.CONNECTING, address)
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
+                    autoConnectPending = false
                     onTxSubscriptionChanged(false)
                     onStateChanged(BleConnectionState.DISCONNECTED, address)
                 }
@@ -99,8 +117,11 @@ class BleGattClient(
         }
 
         override fun onReadRemoteRssi(gatt: BluetoothGatt, rssi: Int, status: Int) {
+            rssiReadInFlight = false
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 onRssiRead(rssi)
+            } else {
+                onError("Đọc RSSI thất bại (status=$status)")
             }
         }
 
@@ -121,8 +142,8 @@ class BleGattClient(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
-            // Diagnostic metadata only — never log raw potentially sensitive auth payloads
-            onNotificationReceived(characteristic.uuid, value.size)
+            // Bytes are passed strictly to the protocol parser; callers must NEVER log raw contents.
+            onNotificationReceived(characteristic.uuid, value.copyOf())
         }
 
         @Deprecated("Deprecated in API 33")
@@ -132,7 +153,7 @@ class BleGattClient(
             characteristic: BluetoothGattCharacteristic
         ) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                onNotificationReceived(characteristic.uuid, characteristic.value?.size ?: 0)
+                onNotificationReceived(characteristic.uuid, characteristic.value?.copyOf() ?: ByteArray(0))
             }
         }
     }
@@ -152,21 +173,36 @@ class BleGattClient(
         return try {
             val device: BluetoothDevice = adapter.getRemoteDevice(address)
             activeAddress = address
-            onStateChanged(BleConnectionState.CONNECTING, address)
+            autoConnectPending = autoConnect
+            onStateChanged(if (autoConnect) BleConnectionState.RECONNECTING else BleConnectionState.CONNECTING, address)
             gatt = device.connectGatt(context, autoConnect, callback, BluetoothDevice.TRANSPORT_LE)
+            if (gatt == null) autoConnectPending = false
             gatt != null
         } catch (e: Exception) {
+            autoConnectPending = false
             onError("Không thể kết nối GATT: ${e.message}")
             onStateChanged(BleConnectionState.DISCONNECTED, address)
             false
         }
     }
 
+    /**
+     * Reads remote RSSI with an in-flight guard and 4s stuck-request timeout.
+     */
     @SuppressLint("MissingPermission")
-    fun readRemoteRssi(): Boolean {
+    fun readRemoteRssi(nowMs: Long = System.currentTimeMillis()): Boolean {
         val current = gatt ?: return false
         if (!BlePermissionManager.hasConnectPermission(context)) return false
-        return runCatching { current.readRemoteRssi() }.getOrDefault(false)
+        if (rssiReadInFlight && (nowMs - lastRssiRequestAtMs) < RSSI_TIMEOUT_MS) {
+            return false
+        }
+        rssiReadInFlight = true
+        lastRssiRequestAtMs = nowMs
+        val initiated = runCatching { current.readRemoteRssi() }.getOrDefault(false)
+        if (!initiated) {
+            rssiReadInFlight = false
+        }
+        return initiated
     }
 
     /**
@@ -197,11 +233,18 @@ class BleGattClient(
         val current = gatt
         gatt = null
         activeAddress = null
+        autoConnectPending = false
+        rssiReadInFlight = false
         if (current != null && BlePermissionManager.hasConnectPermission(context)) {
             runCatching { current.disconnect() }
             runCatching { current.close() }
         }
     }
 
+    fun isAutoConnectPending(): Boolean = autoConnectPending && gatt != null
     fun currentAddress(): String? = activeAddress
+
+    private companion object {
+        const val RSSI_TIMEOUT_MS = 4_000L
+    }
 }

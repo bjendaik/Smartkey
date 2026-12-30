@@ -6,7 +6,7 @@
 - **Tên ứng dụng:** My Smartkey
 - **Repository:** `https://github.com/bjendaik/Smartkey` (Public)
 - **Package name:** `com.bjendaik.smartkey`
-- **Phiên bản hiện tại:** `0.1.0-alpha.2` (`versionCode = 2`)
+- **Phiên bản hiện tại:** `0.1.0-alpha.3` (`versionCode = 3`)
 - **Mục tiêu:** Ứng dụng Android độc lập cho **Samsung Galaxy S24 Ultra** (cài song song được với `Smartkey F pro` `os.dev.smkfpro`), hỗ trợ theo dõi Bluetooth BLE khi màn hình tắt và Auto Unlock an toàn thông qua giao thức/SDK hợp lệ của nhà sản xuất.
 - **Tệp gốc cần bảo toàn:** Không xóa, sửa đổi hoặc ký lại `Smartkey F pro [1.22].zip`.
 
@@ -15,11 +15,11 @@ Thư mục gốc mã nguồn: `app/src/main/java/com/bjendaik/smartkey/`
 
 | Package | Trách nhiệm |
 | --- | --- |
-| `bluetooth/` | `SmartkeyBleProfile` (GATT UUID đã xác minh, **không ghi cứng MAC**), quét BLE, GATT client (kiểm tra RX/TX/CCCD `0x2902`, TX Notify thụ động), `BleCommandQueue`, quyền Android 8–16 |
+| `bluetooth/` | `SmartkeyBleProfile` (GATT UUID đã xác minh, **không ghi cứng MAC**), quét BLE, GATT client (kiểm tra RX/TX/CCCD `0x2902`, RSSI in-flight guard, `autoConnectPending`), `BleCommandQueue`, quyền Android 8–16 |
 | `device/` | Mô hình thiết bị đăng ký, khả năng thiết bị, `DeviceManager` |
-| `security/` | Lưu trữ bí mật mã hóa bằng Android Keystore (`KeystoreCredentialStore`), lọc log (`LogRedactor`), mô hình phiên xác thực |
-| `integration/` | Interface `SmartkeyHardwareAdapter` tách biệt hoàn toàn khỏi UI/Engine; `AuthorizedHardwareAdapterStub` fail-closed |
-| `testing/` | `SimulatedSmartkeyAdapter` và `SimulationScenarioRunner` cho chế độ mô phỏng an toàn |
+| `security/` | `KeystoreCredentialStore` (`SecretStorage`, Android Keystore `AES/GCM/NoPadding`), `AuthenticationManager` (phiên, hết hạn, lockout thử lại), `LogRedactor` |
+| `integration/` | `SmartkeyHardwareAdapter`, `ChecksumCalculator`, `ProtocolFrameEncoder`, `ProtocolResponseParser`, `ProtocolTransportCoordinator` (queue + async TX + timeout), `SmartkeyProtocolSpec` (tách riêng `setProtect` và mở khóa Honda), `ProtocolHardwareAdapter` fail-closed |
+| `testing/` | `SimulatedSmartkeyAdapter`, `SimulatedProtocolSpec`, `SimulationScenarioRunner` cho kiểm thử mô phỏng tách biệt hoàn toàn với phần cứng thật |
 | `autounlock/` | `RssiFilter` (moving average + kẹp nhiễu), `AutoUnlockConfig`, `AutoUnlockEngine` (hysteresis, dwell, cooldown, snooze, chặn khi xe chạy) |
 | `service/` | `SmartkeyForegroundService` (`connectedDevice`), `SmartkeyCompanionService`, `CompanionDeviceBridge`, `BootCompletedReceiver` |
 | `data/` | `AppSettings`, `SettingsRepository`, `ActivityLogStore` (JSON cục bộ đã lọc dữ liệu nhạy cảm) |
@@ -59,15 +59,18 @@ Thư mục gốc mã nguồn: `app/src/main/java/com/bjendaik/smartkey/`
 - **Quản lý `versionCode`:** SemVer cho `APP_VERSION_NAME`; tăng `APP_VERSION_CODE` đơn điệu mỗi lần phát hành.
 
 ## 6. Trạng thái hiện tại & vấn đề đã biết
-- **Đã hoàn thành (`v0.1.0-alpha.2`):**
-  - Toàn bộ kiến trúc 10 module từ `v0.1.0-alpha.1`.
-  - Xác minh và tích hợp `SmartkeyBleProfile` (không ghi cứng địa chỉ MAC hay serial thiết bị cụ thể):
-    - Service UUID: `66400001-B5A3-F393-E0A9-E50E24DCCA9E`
-    - RX Characteristic (Write): `66400002-B5A3-F393-E0A9-E50E24DCCA9E` (chỉ kiểm tra thuộc tính, **KHÔNG** ghi lệnh thử nghiệm chưa xác minh)
-    - TX Characteristic (Notify): `66400003-B5A3-F393-E0A9-E50E24DCCA9E` + CCCD `0x2902` (chỉ đăng ký lắng nghe thụ động, không ghi log nội dung raw)
-  - Quét BLE hỗ trợ lọc theo Service UUID hoặc quét tất cả ưu tiên tiền tố `SA-BLE-`; `CompanionDeviceManager` hỗ trợ ghép nối theo thiết bị người dùng chọn hoặc Service UUID.
-  - Màn hình Thiết bị hiển thị checklist xác minh từng UUID/thuộc tính, RSSI trực tiếp và trạng thái đăng ký TX Notify.
-- **Chưa tích hợp phần cứng thật:** Đã có GATT UUID nhưng **chưa có** đặc tả xác thực hợp lệ, cấu trúc khung lệnh chính thức và/hoặc SDK từ nhà sản xuất `Smartkey F pro`. `AuthorizedHardwareAdapterStub` vẫn ở chế độ **fail-closed**.
+- **Đã hoàn thành (`v0.1.0-alpha.3`):**
+  - `AuthenticationManager` độc lập + giao diện nhập tài khoản/PIN chủ xe (lưu mã hóa `Android Keystore AES-GCM`), quản lý hết hạn phiên và tạm khóa lũy tiến (*exponential lockout*) sau nhiều lần thất bại.
+  - Tách riêng bộ đóng gói khung lệnh (`ProtocolFrameEncoder`), bộ phân tích phản hồi (`ProtocolResponseParser`), interface CRC (`ChecksumCalculator`), điều phối truyền nhận bất đồng bộ (`ProtocolTransportCoordinator` với `BleCommandQueue`, timeout, hủy khi mất kết nối) và `ProtocolHardwareAdapter` (tách riêng `setProtect` khỏi mở khóa Honda).
+  - Sửa lỗi CDM & RSSI từ Alpha 2: không gọi `startObserving` trước khi liên kết CDM, trả `CdmResult` rõ ràng, hỗ trợ `disassociate` khi xóa thiết bị, chặn tear-down `autoConnectPending`, thêm in-flight guard & stale timeout cho RSSI, cập nhật RSSI lọc trực tiếp khi kết nối/quét.
+  - Kiểm thử toàn bộ pipeline `encoder → transport → parser → adapter → auth` bằng `SimulatedProtocolSpec` hoàn toàn tách biệt với phần cứng thật.
+- **Thông tin giao thức còn thiếu để tích hợp phần cứng thật:**
+  - Cấu trúc khung byte chính thức (header, footer, độ dài, endianness).
+  - Giá trị opcode chính xác cho `logOn`, `readStatus`, `setProtect`.
+  - Thuật toán CRC chính thức (polynomial, init, xorOut, reflect) và định dạng mã hóa/băm xác thực.
+  - Định dạng payload tài khoản/PIN, thời gian hết hạn phiên và mã lỗi phản hồi.
+  - Xác minh thực tế trên phần cứng xem `setProtect` có tương đương mở khóa Smartkey Honda hay không.
+  - Trạng thái xe đang vận hành để chặn tuyệt đối Auto Unlock khi xe đang chạy.
 - **Vấn đề đã biết:** `v0.1.0-alpha.x` ký bằng debug key do chưa cấu hình Release Signing Secrets; cần thêm khóa ký ổn định trước khi phát hành bản chính thức.
 
 > **Cập nhật tài liệu:** Khi thay đổi kiến trúc, quy trình CI/CD hoặc trạng thái tích hợp phần cứng, PHẢI cập nhật `AGENTS.md`.

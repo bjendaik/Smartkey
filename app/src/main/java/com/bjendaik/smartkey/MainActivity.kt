@@ -44,15 +44,16 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == RESULT_OK) {
-            val address = coordinator.deviceManager.registeredDevice.value?.address
-            if (!address.isNullOrBlank()) {
-                val observing = CompanionDeviceBridge.startObserving(this, address)
-                coordinator.deviceManager.markCompanionAssociated(true)
+            val extractedAddress = CompanionDeviceBridge.extractAssociatedAddress(result.data)
+                ?: coordinator.deviceManager.registeredDevice.value?.address
+            if (!extractedAddress.isNullOrBlank()) {
+                coordinator.onCompanionAssociationCompleted(extractedAddress)
+            } else {
                 coordinator.logStore.record(
-                    LogLevel.SUCCESS,
+                    LogLevel.WARNING,
                     LogCategory.BLUETOOTH,
-                    "Đã gắn CompanionDeviceManager",
-                    "Theo dõi nền: ${if (observing) "đã bật" else "cần Android 12+"}."
+                    "CDM chưa trả địa chỉ MAC",
+                    "Vui lòng chọn thiết bị từ danh sách BLE rồi nhấn Gắn CDM lại."
                 )
             }
         }
@@ -103,6 +104,9 @@ class MainActivity : ComponentActivity() {
             matchSmartkeyServiceUuid = address.isNullOrBlank(),
             onIntentSender = { sender ->
                 companionLauncher.launch(IntentSenderRequest.Builder(sender).build())
+            },
+            onAlreadyAssociated = { existing ->
+                coordinator.onCompanionAssociationCompleted(existing)
             },
             onError = { msg ->
                 coordinator.logStore.record(LogLevel.WARNING, LogCategory.BLUETOOTH, "CompanionDeviceManager", msg)

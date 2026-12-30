@@ -1,5 +1,23 @@
 # Lịch sử phiên bản (CHANGELOG)
 
+## [0.1.0-alpha.3] — 2026-12-30 (Pre-release)
+
+### Đã bổ sung & sửa lỗi
+- **Xác thực & bảo mật:**
+  - Xây dựng `AuthenticationManager` độc lập (quản lý trạng thái thành công, thất bại, hết phiên `SESSION_EXPIRED`, tạm khóa thử lại `LOCKED_OUT` với *exponential lockout* sau 3 lần sai liên tiếp).
+  - Bổ sung giao diện nhập tài khoản & mã PIN chủ xe trên tab **Thiết bị** (mã hóa hoàn toàn bằng **Android Keystore `AES/GCM/NoPadding`**, không ghi log, hiển thị che ký tự).
+- **Pipeline giao thức mô-đun:**
+  - Tách riêng `ChecksumCalculator`, `ProtocolFrameEncoder`, `ProtocolResponseParser`, `ProtocolTransportCoordinator` (hàng đợi `BleCommandQueue` + phản hồi TX bất đồng bộ + timeout + hủy khi mất kết nối), `SmartkeyProtocolSpec`, và `ProtocolHardwareAdapter` (**fail-closed** khi chưa nạp đặc tả chính thức; **không giả định `setProtect` tương đương mở khóa Honda**).
+  - Thêm `SimulatedProtocolSpec` & `SimulationXorChecksum` tách biệt hoàn toàn để kiểm thử end-to-end trong test.
+- **Sửa lỗi CDM & RSSI từ Alpha 2:**
+  - `CompanionDeviceBridge`: trả `CdmResult` rõ ràng thay vì nuốt lỗi; kiểm tra đã liên kết trước khi gọi `startObserving`; trích xuất đúng MAC từ `EXTRA_ASSOCIATION` (API 33+) / `EXTRA_DEVICE`; gọi `disassociate` sạch sẽ khi xóa thiết bị.
+  - `SmartkeyCompanionService`: kiểm tra quyền Bluetooth và chế độ mô phỏng trước khi gọi `startForegroundService()`.
+  - `BleGattClient` & `SmartkeyRuntimeCoordinator`: chặn gọi `readRemoteRssi()` chồng chéo, báo lỗi đọc RSSI, hết hạn RSSI cũ sau 12s, giữ nguyên handle `autoConnectPending` thay vì ngắt/tạo lại liên tục, cập nhật `smoothedRssi` trực tiếp ngay cả khi chỉ kết nối ở tab Thiết bị, và xóa sạch RSSI/phiên khi ngắt kết nối.
+- **Kiểm thử mới:** `AuthenticationManagerTest`, `ProtocolFrameTest`, `ProtocolTransportCoordinatorTest`, `ProtocolHardwareAdapterTest`.
+
+### Thông tin giao thức còn thiếu (Fail-closed)
+- Khung byte chính thức (header/footer/endianness), giá trị opcode `logOn`/`readStatus`/`setProtect`, thuật toán CRC, định dạng payload/mã hóa xác thực, thời hạn phiên, và xác minh phần cứng xem `setProtect` có tương đương mở khóa Honda hay không.
+
 ## [0.1.0-alpha.2] — 2026-12-30 (Pre-release)
 
 ### Đã bổ sung & cải tiến

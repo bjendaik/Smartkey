@@ -11,6 +11,7 @@ import com.bjendaik.smartkey.autounlock.AutoUnlockConfig
 import com.bjendaik.smartkey.autounlock.AutoUnlockDecision
 import com.bjendaik.smartkey.autounlock.AutoUnlockEngine
 import com.bjendaik.smartkey.autounlock.ProximityZone
+import com.bjendaik.smartkey.autounlock.RssiFilter
 import com.bjendaik.smartkey.bluetooth.BleConnectionState
 import com.bjendaik.smartkey.bluetooth.BleGattClient
 import com.bjendaik.smartkey.bluetooth.BlePermissionManager
@@ -30,11 +31,14 @@ import com.bjendaik.smartkey.device.DeviceManager
 import com.bjendaik.smartkey.device.HardwareStatusSnapshot
 import com.bjendaik.smartkey.device.RegisteredDevice
 import com.bjendaik.smartkey.device.VehicleProtectionState
-import com.bjendaik.smartkey.integration.AuthorizedHardwareAdapterStub
 import com.bjendaik.smartkey.integration.HardwareResult
+import com.bjendaik.smartkey.integration.ProtocolHardwareAdapter
+import com.bjendaik.smartkey.integration.ProtocolTransportCoordinator
 import com.bjendaik.smartkey.integration.SmartkeyHardwareAdapter
 import com.bjendaik.smartkey.security.AuthResult
 import com.bjendaik.smartkey.security.AuthSessionState
+import com.bjendaik.smartkey.security.AuthUiSnapshot
+import com.bjendaik.smartkey.security.AuthenticationManager
 import com.bjendaik.smartkey.security.KeystoreCredentialStore
 import com.bjendaik.smartkey.testing.SimulatedSmartkeyAdapter
 import com.bjendaik.smartkey.testing.SimulationScenario
@@ -77,6 +81,8 @@ data class RuntimeSnapshot(
     val txNotifySubscribed: Boolean = false,
     val txNotificationCount: Int = 0,
     val lastTxByteCount: Int? = null,
+    val lastRssiTimestampMs: Long = 0L,
+    val cdmStatusMessage: String = "Chưa gắn CompanionDeviceManager",
     val filterBySmartkeyService: Boolean = false,
     val statusMessage: String = "Sẵn sàng"
 )
@@ -89,12 +95,26 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
     val deviceManager = DeviceManager(settingsRepo)
     val logStore = ActivityLogStore(appContext)
     val credentialStore = KeystoreCredentialStore(appContext)
+    val authManager = AuthenticationManager(credentialStore)
+    val authSnapshot: StateFlow<AuthUiSnapshot> = authManager.snapshot
     val updateChecker = GitHubUpdateChecker(BuildConfig.RELEASES_API_URL)
     val updateDownloader = ApkUpdateDownloader(appContext)
 
     private val simulatedAdapter = SimulatedSmartkeyAdapter()
-    private val realAdapterStub = AuthorizedHardwareAdapterStub()
+    private val protocolTransport = ProtocolTransportCoordinator(
+        writeRxFrame = {
+            // SAFETY: No unverified or unauthorized bytes are ever written to BLE RX (66400002).
+            false
+        }
+    )
+    private val realProtocolAdapter = ProtocolHardwareAdapter(
+        protocolSpec = null,
+        authManager = authManager,
+        transport = protocolTransport,
+        allowSimulationSpec = false
+    )
     private val autoUnlockEngine = AutoUnlockEngine()
+    private val liveRssiFilter = RssiFilter()
 
     private val _runtime = MutableStateFlow(RuntimeSnapshot())
     val runtime: StateFlow<RuntimeSnapshot> = _runtime.asStateFlow()
@@ -121,6 +141,7 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
     private var nextReconnectAtMs = 0L
     private var lastBlockedLogAtMs = 0L
     private var lastRealRssi: Int? = null
+    private var lastRealRssiAtMs: Long = 0L
 
     private val scanner = BleScannerEngine(
         context = appContext,
@@ -140,8 +161,18 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
         context = appContext,
         onStateChanged = { state, address -> onGattStateChanged(state, address) },
         onRssiRead = { rssi ->
+            val now = System.currentTimeMillis()
             lastRealRssi = rssi
-            _runtime.update { it.copy(rawRssi = rssi) }
+            lastRealRssiAtMs = now
+            liveRssiFilter.setWindowSize(settingsRepo.current().autoUnlockConfig.rssiWindowSize)
+            val smoothed = liveRssiFilter.push(rssi)
+            _runtime.update {
+                it.copy(
+                    rawRssi = rssi,
+                    smoothedRssi = smoothed,
+                    lastRssiTimestampMs = now
+                )
+            }
         },
         onServicesDiscovered = { services, validation ->
             _runtime.update {
@@ -158,18 +189,21 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
                 validation.summary
             )
         },
-        onNotificationReceived = { uuid, byteCount ->
+        onNotificationReceived = { uuid, bytes ->
+            if (uuid.toString().equals(SmartkeyBleProfile.TX_CHAR_UUID_STRING, ignoreCase = true)) {
+                protocolTransport.onTxBytesReceived(bytes)
+            }
             _runtime.update {
                 it.copy(
                     txNotificationCount = it.txNotificationCount + 1,
-                    lastTxByteCount = byteCount
+                    lastTxByteCount = bytes.size
                 )
             }
             logStore.record(
                 LogLevel.INFO,
                 LogCategory.BLUETOOTH,
                 "Nhận TX notification (chẩn đoán)",
-                "Characteristic ${uuid.toString().take(8)}… ($byteCount bytes, không ghi log nội dung)"
+                "Characteristic ${uuid.toString().take(8)}… (${bytes.size} bytes, không ghi log nội dung)"
             )
         },
         onTxSubscriptionChanged = { subscribed ->
@@ -211,17 +245,87 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
     }
 
     fun activeAdapter(): SmartkeyHardwareAdapter =
-        if (settingsRepo.current().simulationMode) simulatedAdapter else realAdapterStub
+        if (settingsRepo.current().simulationMode) simulatedAdapter else realProtocolAdapter
+
+    fun saveOwnerCredentials(account: String, pin: String): Result<Unit> {
+        val result = authManager.saveCredentials(account, pin)
+        if (result.isSuccess) {
+            logStore.record(
+                LogLevel.SUCCESS,
+                LogCategory.AUTH,
+                "Đã lưu thông tin xác thực",
+                "Tài khoản & PIN đã được mã hóa trong Android Keystore (AES-GCM)."
+            )
+            _runtime.update { it.copy(authState = authManager.snapshot.value.state) }
+        }
+        return result
+    }
+
+    fun clearOwnerCredentials() {
+        authManager.clearCredentials()
+        simulatedAdapter.clearSession()
+        logStore.record(LogLevel.INFO, LogCategory.AUTH, "Xóa thông tin xác thực", "Đã xóa tài khoản & PIN khỏi Android Keystore.")
+        _runtime.update {
+            it.copy(authState = if (settingsRepo.current().simulationMode) AuthSessionState.UNAUTHENTICATED else AuthSessionState.NOT_CONFIGURED)
+        }
+    }
+
+    fun authenticateNow() {
+        val dev = deviceManager.registeredDevice.value ?: run {
+            logStore.record(LogLevel.WARNING, LogCategory.AUTH, "Chưa chọn thiết bị", "Vui lòng chọn thiết bị Smartkey trước khi xác thực.")
+            return
+        }
+        scope.launch {
+            if (settingsRepo.current().simulationMode) {
+                val res = authManager.authenticate(dev.address, requireStoredCredentials = false) {
+                    simulatedAdapter.authenticate(dev.address, forceRefresh = true)
+                }
+                val next = authManager.snapshot.value.state
+                _runtime.update { it.copy(authState = next, statusMessage = authManager.snapshot.value.lastMessage) }
+                logStore.record(
+                    if (res is AuthResult.Authenticated) LogLevel.SUCCESS else LogLevel.WARNING,
+                    LogCategory.AUTH,
+                    "Kết quả xác thực mô phỏng",
+                    authManager.snapshot.value.lastMessage
+                )
+            } else {
+                val res = realProtocolAdapter.authenticate(dev.address, forceRefresh = true)
+                _runtime.update {
+                    it.copy(
+                        authState = authManager.snapshot.value.state,
+                        statusMessage = authManager.snapshot.value.lastMessage
+                    )
+                }
+                if (res is AuthResult.ProtocolNotConfigured) {
+                    logStore.record(
+                        LogLevel.WARNING,
+                        LogCategory.AUTH,
+                        "Chưa thể xác thực phần cứng thật",
+                        "Đã lưu thông tin an toàn, nhưng thiếu đặc tả khung byte/opcode/CRC chính thức."
+                    )
+                }
+            }
+        }
+    }
+
+    fun resetAuthLockoutForSimulation() {
+        if (!settingsRepo.current().simulationMode) return
+        authManager.resetLockoutForSimulation()
+        _runtime.update { it.copy(authState = authManager.snapshot.value.state, statusMessage = authManager.snapshot.value.lastMessage) }
+    }
 
     fun setSimulationMode(enabled: Boolean) {
         if (settingsRepo.current().simulationMode == enabled) return
         stopScenario()
         autoUnlockEngine.reset()
+        liveRssiFilter.reset()
+        protocolTransport.cancelPending("Đổi chế độ hoạt động")
         simulatedAdapter.clearSession()
-        realAdapterStub.clearSession()
+        realProtocolAdapter.clearSession()
         scanner.stopScan()
         gattClient.close()
         lastRealRssi = null
+        lastRealRssiAtMs = 0L
 
         val prevDevice = deviceManager.registeredDevice.value
         settingsRepo.update { it.copy(simulationMode = enabled) }
@@ -245,13 +349,14 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
                 proximityZone = ProximityZone.OUT_OF_RANGE,
                 rawRssi = null,
                 smoothedRssi = null,
+                lastRssiTimestampMs = 0L,
                 dwellProgress = 0f,
                 gattServices = emptyList(),
                 profileValidation = null,
                 txNotifySubscribed = false,
                 txNotificationCount = 0,
                 lastTxByteCount = null,
-                statusMessage = if (enabled) "Đã bật chế độ Mô phỏng" else "Chế độ BLE thật — chờ SDK/giao thức chính thức"
+                statusMessage = if (enabled) "Đã bật chế độ Mô phỏng" else "Chế độ BLE thật — chờ đặc tả giao thức chính thức"
             )
         }
         refreshAdapterSummary()
@@ -443,14 +548,53 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
         val registered = RegisteredDevice(
             address = device.address,
             displayName = device.name,
-            vehicleName = device.name
+            vehicleName = device.name,
+            companionAssociated = CompanionDeviceBridge.isAssociated(appContext, device.address)
         )
         deviceManager.register(registered)
         _scanDevices.update { list -> list.map { it.copy(isRegistered = it.address.equals(device.address, ignoreCase = true)) } }
-        logStore.record(LogLevel.SUCCESS, LogCategory.BLUETOOTH, "Đã thêm thiết bị", "${device.name} (${device.address})")
+        logStore.record(LogLevel.SUCCESS, LogCategory.BLUETOOTH, "Đã chọn thiết bị", "${device.name} (${device.address})")
         if (!settingsRepo.current().simulationMode) {
             gattClient.connect(device.address, autoConnect = true)
-            CompanionDeviceBridge.startObserving(appContext, device.address)
+            if (registered.companionAssociated) {
+                when (val cdmRes = CompanionDeviceBridge.startObserving(appContext, device.address)) {
+                    is CompanionDeviceBridge.CdmResult.Success -> {
+                        _runtime.update { it.copy(cdmStatusMessage = cdmRes.message) }
+                        logStore.record(LogLevel.SUCCESS, LogCategory.BLUETOOTH, "CDM hoạt động", cdmRes.message)
+                    }
+                    is CompanionDeviceBridge.CdmResult.Failed -> {
+                        _runtime.update { it.copy(cdmStatusMessage = cdmRes.reason) }
+                        logStore.record(LogLevel.WARNING, LogCategory.BLUETOOTH, "Lỗi bật CDM", cdmRes.reason)
+                    }
+                    else -> Unit
+                }
+            } else {
+                val msg = "Chưa gắn CompanionDeviceManager — nhấn 'Gắn CDM' để tối ưu chạy nền."
+                _runtime.update { it.copy(cdmStatusMessage = msg) }
+                logStore.record(LogLevel.INFO, LogCategory.BLUETOOTH, "Gợi ý CDM", msg)
+            }
+        }
+    }
+
+    fun onCompanionAssociationCompleted(address: String) {
+        deviceManager.markCompanionAssociated(true)
+        when (val res = CompanionDeviceBridge.startObserving(appContext, address)) {
+            is CompanionDeviceBridge.CdmResult.Success -> {
+                _runtime.update { it.copy(cdmStatusMessage = res.message) }
+                logStore.record(LogLevel.SUCCESS, LogCategory.BLUETOOTH, "Đã gắn & bật CDM", res.message)
+            }
+            is CompanionDeviceBridge.CdmResult.Failed -> {
+                _runtime.update { it.copy(cdmStatusMessage = res.reason) }
+                logStore.record(LogLevel.WARNING, LogCategory.BLUETOOTH, "Đã gắn nhưng chưa bật theo dõi CDM", res.reason)
+            }
+            CompanionDeviceBridge.CdmResult.NotAssociated -> {
+                val msg = "Hệ thống chưa ghi nhận liên kết CDM cho thiết bị này."
+                _runtime.update { it.copy(cdmStatusMessage = msg) }
+                logStore.record(LogLevel.WARNING, LogCategory.BLUETOOTH, "CDM chưa sẵn sàng", msg)
+            }
+            CompanionDeviceBridge.CdmResult.Unsupported -> {
+                _runtime.update { it.copy(cdmStatusMessage = "Thiết bị không hỗ trợ CompanionDeviceManager.") }
+            }
         }
     }
 
@@ -458,10 +602,16 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
         val old = deviceManager.registeredDevice.value
         if (old != null && !settingsRepo.current().simulationMode) {
             CompanionDeviceBridge.stopObserving(appContext, old.address)
+            CompanionDeviceBridge.disassociate(appContext, old.address)
         }
         gattClient.close()
+        protocolTransport.cancelPending("Hủy đăng ký thiết bị")
         simulatedAdapter.clearSession()
+        realProtocolAdapter.clearSession()
         autoUnlockEngine.reset()
+        liveRssiFilter.reset()
+        lastRealRssi = null
+        lastRealRssiAtMs = 0L
         deviceManager.remove()
         _scanDevices.update { list -> list.map { it.copy(isRegistered = false) } }
         _runtime.update {
@@ -469,6 +619,12 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
                 connectionState = BleConnectionState.DISCONNECTED,
                 authState = if (settingsRepo.current().simulationMode) AuthSessionState.UNAUTHENTICATED else AuthSessionState.NOT_CONFIGURED,
                 protectionState = VehicleProtectionState.UNKNOWN,
+                rawRssi = null,
+                smoothedRssi = null,
+                lastRssiTimestampMs = 0L,
+                proximityZone = ProximityZone.OUT_OF_RANGE,
+                dwellProgress = 0f,
+                cdmStatusMessage = "Chưa gắn CompanionDeviceManager",
                 gattServices = emptyList(),
                 profileValidation = null,
                 txNotifySubscribed = false,
@@ -477,7 +633,7 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
                 statusMessage = "Đã xóa thiết bị đã đăng ký"
             )
         }
-        logStore.record(LogLevel.INFO, LogCategory.BLUETOOTH, "Xóa thiết bị", "Đã hủy đăng ký thiết bị BLE.")
+        logStore.record(LogLevel.INFO, LogCategory.BLUETOOTH, "Xóa thiết bị", "Đã hủy đăng ký và dọn liên kết CDM.")
     }
 
     fun reconnectRegisteredDevice() {
@@ -603,25 +759,33 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
             return
         }
 
-        // REAL_BLE mode: auto-reconnect with exponential backoff & poll RSSI
+        // REAL_BLE mode: preserve pending autoConnect, poll RSSI cleanly, expire stale samples
         val registered = deviceManager.registeredDevice.value
         val curConn = _runtime.value.connectionState
         if (!btOn) {
-            _runtime.update { it.copy(bluetoothEnabled = false, connectionState = BleConnectionState.DISCONNECTED) }
+            lastRealRssi = null
+            lastRealRssiAtMs = 0L
+            liveRssiFilter.reset()
+            _runtime.update { it.copy(bluetoothEnabled = false, connectionState = BleConnectionState.DISCONNECTED, rawRssi = null, smoothedRssi = null, lastRssiTimestampMs = 0L) }
             return
         }
         if (registered != null && curConn != BleConnectionState.CONNECTED && curConn != BleConnectionState.CONNECTING && curConn != BleConnectionState.DISCOVERING_SERVICES) {
-            if (now >= nextReconnectAtMs) {
+            if (!gattClient.isAutoConnectPending() && now >= nextReconnectAtMs) {
                 _runtime.update { it.copy(connectionState = BleConnectionState.RECONNECTING) }
                 gattClient.connect(registered.address, autoConnect = true)
                 nextReconnectAtMs = now + reconnectBackoffMs
                 reconnectBackoffMs = (reconnectBackoffMs * 2).coerceAtMost(30_000L)
             }
         } else if (curConn == BleConnectionState.CONNECTED) {
-            gattClient.readRemoteRssi()
+            gattClient.readRemoteRssi(now)
         }
 
-        val rssi = if (curConn == BleConnectionState.CONNECTED) lastRealRssi else null
+        val isStale = lastRealRssiAtMs > 0L && (now - lastRealRssiAtMs) > STALE_RSSI_TIMEOUT_MS
+        val rssi = if (curConn == BleConnectionState.CONNECTED && !isStale) lastRealRssi else null
+        if (isStale) {
+            lastRealRssi = null
+            liveRssiFilter.reset()
+        }
         val decision = autoUnlockEngine.evaluate(
             rawRssi = rssi,
             configInput = cfg,
@@ -650,6 +814,7 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
         now: Long
     ) {
         val cooldownSec = autoUnlockEngine.remainingCooldownSec(settingsRepo.current().autoUnlockConfig, now)
+        val effectiveSmoothed = if (rawRssi == null) null else (autoUnlockEngine.smoothedRssi() ?: liveRssiFilter.average())
         when (decision) {
             is AutoUnlockDecision.Hold -> _runtime.update {
                 it.copy(
@@ -657,7 +822,7 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
                     protectionState = protection,
                     bluetoothEnabled = btOn,
                     rawRssi = rawRssi,
-                    smoothedRssi = autoUnlockEngine.smoothedRssi(),
+                    smoothedRssi = effectiveSmoothed,
                     proximityZone = decision.zone,
                     dwellProgress = decision.dwellProgress,
                     cooldownRemainingSec = cooldownSec,
@@ -675,7 +840,7 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
                         protectionState = protection,
                         bluetoothEnabled = btOn,
                         rawRssi = rawRssi,
-                        smoothedRssi = autoUnlockEngine.smoothedRssi(),
+                        smoothedRssi = effectiveSmoothed,
                         proximityZone = decision.zone,
                         dwellProgress = 0f,
                         cooldownRemainingSec = cooldownSec,
@@ -701,26 +866,38 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
         isExecutingCommand = true
         val adapter = activeAdapter()
         try {
+            if (!authManager.canAttemptAuthentication()) {
+                val msg = "Đang tạm khóa xác thực (${authManager.snapshot.value.lockoutRemainingSec()}s) — không thử lại liên tục."
+                _runtime.update { it.copy(authState = AuthSessionState.LOCKED_OUT, statusMessage = msg) }
+                return
+            }
             if (!adapter.hasValidSession(address)) {
                 _runtime.update { it.copy(authState = AuthSessionState.AUTHENTICATING, statusMessage = "Đang xác thực hợp lệ...") }
-                when (val auth = adapter.authenticate(address)) {
+                val auth = if (adapter.isSimulation) {
+                    authManager.authenticate(address, requireStoredCredentials = false) {
+                        adapter.authenticate(address)
+                    }
+                } else {
+                    adapter.authenticate(address)
+                }
+                when (auth) {
                     is AuthResult.Authenticated -> {
                         _runtime.update { it.copy(authState = AuthSessionState.AUTHENTICATED) }
                         logStore.record(LogLevel.SUCCESS, LogCategory.AUTH, "Xác thực thành công", "Phiên ${auth.sessionRefMasked}")
                     }
                     is AuthResult.Failed -> {
                         autoUnlockEngine.recordActionExecuted()
-                        _runtime.update { it.copy(authState = AuthSessionState.FAILED, statusMessage = auth.reason) }
+                        _runtime.update { it.copy(authState = authManager.snapshot.value.state, statusMessage = auth.reason) }
                         logStore.record(LogLevel.ERROR, LogCategory.AUTH, "Xác thực thất bại", auth.reason)
                         return
                     }
                     is AuthResult.ProtocolNotConfigured -> {
                         autoUnlockEngine.recordActionExecuted()
-                        _runtime.update { it.copy(authState = AuthSessionState.NOT_CONFIGURED, statusMessage = "Thiếu SDK/giao thức hãng") }
+                        _runtime.update { it.copy(authState = AuthSessionState.NOT_CONFIGURED, statusMessage = "Thiếu đặc tả giao thức hãng") }
                         logStore.record(
                             LogLevel.WARNING,
                             LogCategory.SAFETY,
-                            "Chặn lệnh thật (thiếu SDK)",
+                            "Chặn lệnh thật (thiếu đặc tả)",
                             auth.missingItems.firstOrNull() ?: "Chưa có tài liệu chính thức"
                         )
                         return
@@ -779,19 +956,49 @@ class SmartkeyRuntimeCoordinator(private val appContext: Context) {
                         .thenByDescending { it.rssi }
                 )
         }
-        if (item.isRegistered) lastRealRssi = item.rssi
+        if (item.isRegistered) {
+            val now = System.currentTimeMillis()
+            lastRealRssi = item.rssi
+            lastRealRssiAtMs = now
+            liveRssiFilter.setWindowSize(settingsRepo.current().autoUnlockConfig.rssiWindowSize)
+            val smoothed = liveRssiFilter.push(item.rssi)
+            _runtime.update {
+                it.copy(rawRssi = item.rssi, smoothedRssi = smoothed, lastRssiTimestampMs = now)
+            }
+        }
     }
 
     private fun onGattStateChanged(state: BleConnectionState, address: String?) {
         if (state == BleConnectionState.CONNECTED) {
             reconnectBackoffMs = 2_000L
             logStore.record(LogLevel.SUCCESS, LogCategory.BLUETOOTH, "Kết nối GATT thành công", address ?: "")
+            _runtime.update { it.copy(connectionState = state) }
         } else if (state == BleConnectionState.DISCONNECTED) {
             lastRealRssi = null
-            realAdapterStub.clearSession()
+            lastRealRssiAtMs = 0L
+            autoUnlockEngine.reset()
+            liveRssiFilter.reset()
+            protocolTransport.cancelPending("Mất kết nối GATT")
+            realProtocolAdapter.clearSession()
             logStore.record(LogLevel.WARNING, LogCategory.BLUETOOTH, "Mất kết nối GATT", address ?: "")
+            _runtime.update {
+                it.copy(
+                    connectionState = state,
+                    rawRssi = null,
+                    smoothedRssi = null,
+                    lastRssiTimestampMs = 0L,
+                    proximityZone = ProximityZone.OUT_OF_RANGE,
+                    dwellProgress = 0f,
+                    txNotifySubscribed = false
+                )
+            }
+        } else {
+            _runtime.update { it.copy(connectionState = state) }
         }
-        _runtime.update { it.copy(connectionState = state) }
+    }
+
+    private companion object {
+        const val STALE_RSSI_TIMEOUT_MS = 12_000L
     }
 
     private fun startInAppSimulationTicker() {

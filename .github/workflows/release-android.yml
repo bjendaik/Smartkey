@@ -118,19 +118,17 @@ jobs:
 
           ### Tính năng đã hoàn thành
           - Ứng dụng độc lập \`com.bjendaik.smartkey\` (Kotlin, Jetpack Compose Material 3, Dark/Light Mode, MVVM).
-          - Bluetooth BLE Engine với \`SmartkeyBleProfile\` đã xác minh (\`66400001\` Service, \`66400002\` RX Write, \`66400003\` TX Notify, CCCD \`0x2902\`), **không ghi cứng MAC**.
-          - Quét BLE lọc theo Service UUID hoặc ưu tiên tiền tố \`SA-BLE-\`, kiểm tra thuộc tính GATT và đăng ký lắng nghe TX thụ động (không ghi lệnh RX chưa xác minh).
-          - Foreground Service \`connectedDevice\` + \`CompanionDeviceManager\` / \`CompanionDeviceService\` (ghép nối theo thiết bị chọn hoặc Service UUID).
-          - Auto Unlock Engine (moving average RSSI, hysteresis ≥ 8 dBm, dwell time, cooldown, snooze, chặn khi xe chạy).
-          - Bảo mật: Android Keystore AES-GCM, \`LogRedactor\`, \`allowBackup=false\`.
-          - Hệ thống kiểm tra cập nhật GitHub Releases + kiểm tra SHA-256 & chữ ký.
+          - **Xác thực chủ xe:** \`AuthenticationManager\` độc lập + màn hình nhập tài khoản/PIN (mã hóa Android Keystore AES-GCM), quản lý hết hạn phiên và tạm khóa lũy tiến (*exponential lockout*) sau nhiều lần thất bại.
+          - **Module giao thức tách biệt:** \`ChecksumCalculator\`, \`ProtocolFrameEncoder\`, \`ProtocolResponseParser\`, \`ProtocolTransportCoordinator\` (queue + async TX + timeout + cancel), \`SmartkeyProtocolSpec\` và \`ProtocolHardwareAdapter\` (**không giả định \`setProtect\` là mở khóa Honda**).
+          - **Sửa lỗi CDM & RSSI từ Alpha 2:** trả kết quả CDM rõ ràng, kiểm tra liên kết trước khi \`startObserving\`, \`disassociate\` khi xóa thiết bị, giữ nguyên \`autoConnectPending\`, chặn chồng chéo \`readRemoteRssi()\`, hết hạn RSSI cũ và lọc RSSI trực tiếp.
+          - GATT profile đã xác minh (\`66400001\`/\`66400002\`/\`66400003\`/CCCD \`0x2902\`), **không ghi cứng MAC**.
+          - Foreground Service \`connectedDevice\`, Auto Unlock Engine an toàn, cập nhật GitHub Releases (SHA-256 + chữ ký).
 
           ### Đang mô phỏng
-          - \`SimulatedSmartkeyAdapter\` (kịch bản tiến gần, đi xa, vùng biên, mất sóng, xe đang chạy, lỗi xác thực).
+          - \`SimulatedSmartkeyAdapter\` và \`SimulatedProtocolSpec\` (tách biệt hoàn toàn khỏi phần cứng thật).
 
-          ### Chưa kiểm thử / Chưa tích hợp phần cứng thật
-          - Đã xác minh GATT UUID nhưng **chưa có** đặc tả xác thực hợp lệ, khung lệnh chính thức và/hoặc SDK từ nhà sản xuất (\`AuthorizedHardwareAdapterStub\` fail-closed, **KHÔNG** ghi lệnh thử nghiệm vào RX \`66400002\`).
-          - Chưa kiểm thử thực địa trên xe Honda và Samsung S24 Ultra thật.
+          ### Thông tin giao thức còn thiếu (Fail-closed — KHÔNG gửi lệnh thử nghiệm)
+          - Khung byte (header/footer/endianness), opcode chính xác (\`logOn\`, \`readStatus\`, \`setProtect\`), thuật toán CRC, định dạng payload/mã hóa xác thực, thời hạn phiên, và xác minh phần cứng \`setProtect\` ↔ mở khóa Honda.
 
           ### Checksum SHA-256
           \`\`\`

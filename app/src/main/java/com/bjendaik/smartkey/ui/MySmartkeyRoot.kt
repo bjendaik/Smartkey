@@ -51,6 +51,7 @@ fun MySmartkeyRoot(
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val runtime by viewModel.runtime.collectAsStateWithLifecycle()
+    val authSnapshot by viewModel.authSnapshot.collectAsStateWithLifecycle()
     val registeredDevice by viewModel.registeredDevice.collectAsStateWithLifecycle()
     val scanDevices by viewModel.scanDevices.collectAsStateWithLifecycle()
     val logs by viewModel.logs.collectAsStateWithLifecycle()
@@ -112,6 +113,7 @@ fun MySmartkeyRoot(
                 )
                 MainTab.DEVICES -> DevicesScreen(
                     runtime = runtime,
+                    authSnapshot = authSnapshot,
                     registeredDevice = registeredDevice,
                     scanDevices = scanDevices,
                     simulationMode = settings.simulationMode,
@@ -125,7 +127,11 @@ fun MySmartkeyRoot(
                     onRegisterDevice = viewModel::registerDevice,
                     onRemoveDevice = viewModel::removeRegisteredDevice,
                     onReconnect = viewModel::reconnectRegisteredDevice,
-                    onAssociateCompanion = onAssociateCompanion
+                    onAssociateCompanion = onAssociateCompanion,
+                    onSaveCredentials = viewModel::saveOwnerCredentials,
+                    onClearCredentials = viewModel::clearOwnerCredentials,
+                    onAuthenticateNow = viewModel::authenticateNow,
+                    onResetAuthLockout = viewModel::resetAuthLockoutForSimulation
                 )
                 MainTab.SETTINGS -> SettingsScreen(
                     settings = settings,

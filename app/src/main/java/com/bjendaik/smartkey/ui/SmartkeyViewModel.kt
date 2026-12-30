@@ -9,6 +9,7 @@ import com.bjendaik.smartkey.data.AppLanguage
 import com.bjendaik.smartkey.data.AppSettings
 import com.bjendaik.smartkey.data.ThemePreference
 import com.bjendaik.smartkey.device.RegisteredDevice
+import com.bjendaik.smartkey.security.AuthUiSnapshot
 import com.bjendaik.smartkey.service.RuntimeSnapshot
 import com.bjendaik.smartkey.service.SmartkeyRuntimeCoordinator
 import com.bjendaik.smartkey.testing.SimulationScenario
@@ -24,6 +25,7 @@ class SmartkeyViewModel(
 
     val settings: StateFlow<AppSettings> = coordinator.settingsRepo.settings
     val runtime: StateFlow<RuntimeSnapshot> = coordinator.runtime
+    val authSnapshot: StateFlow<AuthUiSnapshot> = coordinator.authSnapshot
     val registeredDevice: StateFlow<RegisteredDevice?> = coordinator.deviceManager.registeredDevice
     val scanDevices: StateFlow<List<BleScanDevice>> = coordinator.scanDevices
     val logs: StateFlow<List<ActivityLogEntry>> = coordinator.logStore.entries
@@ -31,6 +33,12 @@ class SmartkeyViewModel(
     val simulatedScreenOff: StateFlow<Boolean> = coordinator.simulatedScreenOff
     val updateResult: StateFlow<UpdateCheckResult> = coordinator.updateResult
     val downloadState: StateFlow<DownloadState> = coordinator.downloadState
+
+    fun saveOwnerCredentials(account: String, pin: String): Result<Unit> =
+        coordinator.saveOwnerCredentials(account, pin)
+    fun clearOwnerCredentials() = coordinator.clearOwnerCredentials()
+    fun authenticateNow() = coordinator.authenticateNow()
+    fun resetAuthLockoutForSimulation() = coordinator.resetAuthLockoutForSimulation()
 
     fun setSimulationMode(enabled: Boolean) = coordinator.setSimulationMode(enabled)
     fun toggleAutoUnlock(enabled: Boolean) = coordinator.toggleAutoUnlock(enabled)
