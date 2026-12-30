@@ -11,14 +11,26 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
+ * Abstraction for encrypted key-value secret storage so [AuthenticationManager]
+ * can be unit-tested cleanly without Android framework dependencies.
+ */
+interface SecretStorage {
+    fun saveSecret(alias: String, plaintext: String): Boolean
+    fun readSecret(alias: String): String?
+    fun hasSecret(alias: String): Boolean
+    fun removeSecret(alias: String)
+    fun clearAll()
+}
+
+/**
  * Encrypts sensitive user credentials/session material using Android Keystore (AES/GCM/NoPadding).
  * Never stores passwords, PINs, or tokens in plaintext and never hardcodes secrets.
  */
-class KeystoreCredentialStore(context: Context) {
+class KeystoreCredentialStore(context: Context) : SecretStorage {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun saveSecret(alias: String, plaintext: String): Boolean {
+    override fun saveSecret(alias: String, plaintext: String): Boolean {
         if (plaintext.isBlank()) {
             removeSecret(alias)
             return true
@@ -35,7 +47,7 @@ class KeystoreCredentialStore(context: Context) {
         }.getOrDefault(false)
     }
 
-    fun readSecret(alias: String): String? {
+    override fun readSecret(alias: String): String? {
         val packed = prefs.getString(alias, null) ?: return null
         val parts = packed.split(":")
         if (parts.size != 2) return null
@@ -48,13 +60,13 @@ class KeystoreCredentialStore(context: Context) {
         }.getOrNull()
     }
 
-    fun hasSecret(alias: String): Boolean = prefs.contains(alias)
+    override fun hasSecret(alias: String): Boolean = prefs.contains(alias)
 
-    fun removeSecret(alias: String) {
+    override fun removeSecret(alias: String) {
         prefs.edit().remove(alias).apply()
     }
 
-    fun clearAll() {
+    override fun clearAll() {
         prefs.edit().clear().apply()
     }
 
